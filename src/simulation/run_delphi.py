@@ -9,7 +9,7 @@ from SOLEILII_parameters.SOLEILII_TDR_parameters import *
 from scipy.constants import pi
 import pandas as pd
 import h5py as hp
-from machine_data.soleil import v2366, v2366_v2, v2366_v3
+from machine_data.soleil import v2366, v2366_v2, v2366_v3, v3588, vXXXX
 from tqdm import tqdm
 from utils import get_parser_for_delphi
 from scipy.interpolate import interp1d
@@ -49,6 +49,7 @@ def process_eigenmodes(
     Ib: np.ndarray,
     taub: float,
     ring,
+    id_state: str,
     plane: str,
     Z: np.ndarray,
     freqs: np.ndarray,
@@ -83,7 +84,7 @@ def process_eigenmodes(
             result = pd.DataFrame({
                 "BunchCurrent": bunch_current, "eigvals_re": np.real(eigvals[k]) / ring.omega0,
                 "eigvals_im": np.imag(eigvals[k]) / ring.omega0, "Qp": Qp, "BunchLength": taub,
-                "nx": nx, "id_state": ring.IDs, "damper_gain": damper_gain, "damper_phase": 0,
+                "nx": nx, "id_state": id_state, "damper_gain": damper_gain, "damper_phase": 0,
                 "impedance_multiplier": impedance_multiplier
             }, index=[k])
             results = pd.concat([results, result], ignore_index=True)
@@ -92,7 +93,7 @@ def process_eigenmodes(
     return results
 
 def run_bunch_current_scan(
-    impedance_filename="Zydip.dat", id_state="open", sigma_z_filename="sigmaz.npy",
+    impedance_filename="Zydip", id_state="open", sigma_z_filename="sigmaz.npy",
     sigma_z=9e-12, plane="vertical", Qp=0.0, min_value=0.1, max_value=5.0,
     n_scan_points=50, M=1, Q_s=0.0021, n_max=0, n_min=0, damper_gain=0,
     impedance_multiplier=2
@@ -103,13 +104,16 @@ def run_bunch_current_scan(
     ring = v2366_v3(IDs=id_state)
     tune = ring.tune[0] if plane == "horizontal" else ring.tune[1]
     Ib = 1e-3 * np.linspace(min_value, max_value, n_scan_points)
-    sigma, sigma_dp = get_and_interpolate_sigmas(sigma_z_filename, Ib[0], is_sigma_z=True)
+    if sigma_z_filename != None:
+        sigma, sigma_dp = get_and_interpolate_sigmas(sigma_z_filename, Ib[0], is_sigma_z=True)
+    else: 
+        sigma, sigma_dp = None, None
     taub = 4 * (sigma if sigma else sigma_z)
     g0, a, b = longdistribution_decomp(taub, typelong="Gaussian")
 
     logger.info("Running bunch current scan...")
     results = process_eigenmodes(
-        nx=n_min, Ib=Ib, taub=taub, ring=ring, plane=plane, Z=Z, freqs=freqs,
+        nx=n_min, Ib=Ib, taub=taub, ring=ring, id_state=id_state, plane=plane, Z=Z, freqs=freqs,
         Qp=Qp, damper_gain=damper_gain, impedance_multiplier=impedance_multiplier,
         M=M, Q_s=Q_s, g0=g0, a=a, b=b, coefdamper=0, coefZ=0
     )
@@ -121,7 +125,7 @@ def run_bunch_current_scan(
     return results
 
 def run_chroma_scan(
-    impedance_filename="Zydip.dat", sigma_z_filename="sigmaz.npy", id_state="open",
+    impedance_filename="Zydip", sigma_z_filename="sigmaz.npy", id_state="open",
     sigma_z=9e-12, plane="vertical", Ib=1.2e-3, min_value=0.1, max_value=5.0,
     n_scan_points=50, M=1, Q_s=0.0021, n_max=0, n_min=0, damper_gain=0,
     impedance_multiplier=2
@@ -129,7 +133,7 @@ def run_chroma_scan(
     """Run a chromaticity scan and save results to CSV."""
     freqs, Z = read_impedance(os.path.join("/home/dockeruser/delphi/input/", impedance_filename))
     Z *= impedance_multiplier
-    ring = v2366_v2(IDs=id_state)
+    ring = v3588(IDs=id_state)
     tune = ring.tune[0] if plane == "horizontal" else ring.tune[1]
     Qp_range = np.linspace(min_value, max_value, n_scan_points)
     sigma, sigma_dp = get_and_interpolate_sigmas(sigma_z_filename, Ib, is_sigma_z=True)
@@ -144,7 +148,7 @@ def run_chroma_scan(
 
     for Qp in tqdm(Qp_range):
         result = process_eigenmodes(
-            nx=n_min, Ib=[Ib], taub=taub, ring=ring, plane=plane, Z=Z, freqs=freqs,
+            nx=n_max, Ib=[Ib], taub=taub, ring=ring, plane=plane, Z=Z, freqs=freqs,
             Qp=Qp, damper_gain=damper_gain, impedance_multiplier=impedance_multiplier,
             M=M, Q_s=Q_s, g0=g0, a=a, b=b, coefdamper=0, coefZ=0
         )
@@ -160,9 +164,9 @@ if __name__ == "__main__":
     parser = get_parser_for_delphi()
     args = parser.parse_args()
     run_bunch_current_scan(
-        impedance_filename=args.impedance_filename,
+        impedance_filename=args.filename,
         id_state=args.id_state,
-        sigma_z_filename=args.sigma_z_filename,
+        sigma_z_filename=args.sigmas_filename,
         sigma_z=args.sigma_z,
         plane=args.plane,
         Qp=args.Qp,

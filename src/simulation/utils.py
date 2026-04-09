@@ -12,7 +12,7 @@ def get_parser_for_delphi():
         action="store",
         metavar="IMPEDANCE_FILE",
         type=str,
-        default="Zydip.dat",
+        default="Zydip",
         help='Impedance filename. Three columns (frequencies, real part and imag part) file with tabs as separators. Defaults to "Zydip.dat".',
     )
     parser.add_argument(
@@ -56,7 +56,7 @@ def get_parser_for_delphi():
         help="Bunch current for chromaticity scan. Defaults to 1.2 mA.",
     )
     parser.add_argument(
-        "--chromaticity",
+        "--Qp",
         action="store",
         type=float,
         metavar="Q_p",
@@ -111,10 +111,17 @@ def get_parser_for_delphi():
         help="Coupled bunch mode number. Defaults to 0. A scan will be performed for all modes n < n_max+1.",
     )
     parser.add_argument(
+        "--n_min",
+        action="store",
+        type=int,
+        default=0,
+        help="Coupled bunch mode number. Defaults to 0. A scan will be performed for all modes n > n_min.",
+    )
+    parser.add_argument(
         "--M",
         action="store",
         type=int,
-        default=416,
+        default=1,
         help="Number of bunches in the beam. Defaults to 416.",
     )
 

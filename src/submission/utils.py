@@ -1,6 +1,7 @@
 # common.py
-import os
+import os, subprocess
 import itertools
+import numpy as np
 
 def get_command_string(config):
     job_name = f'id={config["id_state"]}_plane={config["plane"]}_current={config["current"]}_ximp={config["impedance_multiplier"]:.1f},damper_gain={config["damper_gain"]:.1e}'
@@ -17,7 +18,7 @@ def get_command_string(config):
         f'--n_scan_points {config["n_scan_points"]} '
         f'--Q_s {config["Q_s"]} '
         f'--job_name {job_name} '
-        f'--n_max 415 '
+        f'--n_max {config["n_max"]} '
         f'--impedance_multiplier {config["impedance_multiplier"]:.1f} '
         f'--sub_mode {config["sub_mode"]} '
     )
@@ -39,6 +40,13 @@ def execute_commands(config):
         })
         
         command = get_command_string(config)
-        os.system(command + ' --sigma_z 9e-12')
-        os.system(command + ' --sigmas_filename sigmas_zlong.txt')
-        os.system(command + ' --sigmas_filename sigmas_hc.txt')
+        print('Running scans for ', command)
+        subprocess.run(command + ' --sigma_z 9e-12', shell=True)
+        subprocess.run(command + ' --sigmas_filename sigmas_zlong.txt', shell=True)
+        subprocess.run(command + ' --sigmas_filename sigmas_hc.txt', shell=True)
+def get_linspace(config, field):
+    params = config.get('field', {})
+    start = params.get('min', 0)   
+    stop = params.get('max', 1)    
+    num = params.get('num', 50)    
+    return np.linspace(start, stop, num, dtype=np.float64)

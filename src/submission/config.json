@@ -1,0 +1,25 @@
+{
+    "job_name": "job",
+    "job_time": 259100,
+    "filename": "data.csv",
+    "id_state": "close",
+    "plane": ["vertical"],
+    "chromaticity": 
+    {
+        "min": 1.6,
+        "max": 1.6,
+        "n_points": 1
+    },
+    "current": 
+    {
+        "min": 0.0,
+        "max": 7.0,
+        "n_points": 71
+    },
+    "Q_s": 0.002,
+    "sigmas_filename": "sigmas.csv",
+    "n_max": 1,
+    "damper_gain": [0.02],
+    "impedance_multiplier": [1],
+    "sub_mode": "ccrt"
+}
