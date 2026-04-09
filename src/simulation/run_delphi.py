@@ -160,23 +160,75 @@ def run_chroma_scan(
     )
     return results
 
+def run_from_config(config_file: str) -> None:
+    """Run a simulation from a TOML configuration file.
+
+    Reads the [script] section of the config file and dispatches to the
+    appropriate scan function based on scan_type.
+
+    Args:
+        config_file: Path to the .toml configuration file.
+    """
+    import tomllib
+    with open(config_file, 'rb') as f:
+        config = tomllib.load(f)
+    s = config.get('script', {})
+
+    scan_type = s.get('scan_type', 'sb_current')
+    sigmas_filename = s.get('sigmas_filename') or None
+
+    common = dict(
+        impedance_filename=s.get('filename', 'Zydip'),
+        id_state=s.get('id_state', 'open'),
+        sigma_z_filename=sigmas_filename,
+        sigma_z=s.get('sigma_z', 9e-12),
+        plane=s.get('plane', 'vertical'),
+        min_value=s.get('min_value', 0.1),
+        max_value=s.get('max_value', 5.0),
+        n_scan_points=s.get('n_scan_points', 50),
+        M=s.get('M', 1),
+        Q_s=s.get('Q_s', 2.1e-3),
+        n_max=s.get('n_max', 0),
+        n_min=s.get('n_min', 0),
+        damper_gain=s.get('damper_gain', 0),
+        impedance_multiplier=s.get('impedance_multiplier', 1.0),
+    )
+
+    if scan_type in ('sb_chromaticity', 'mb_chromaticity'):
+        run_chroma_scan(Ib=s.get('current', 1.2e-3), **common)
+    else:
+        run_bunch_current_scan(Qp=s.get('Qp', 0.0), **common)
+
+
 if __name__ == "__main__":
     parser = get_parser_for_delphi()
-    args = parser.parse_args()
-    run_bunch_current_scan(
-        impedance_filename=args.filename,
-        id_state=args.id_state,
-        sigma_z_filename=args.sigmas_filename,
-        sigma_z=args.sigma_z,
-        plane=args.plane,
-        Qp=args.Qp,
-        min_value=args.min_value,
-        max_value=args.max_value,
-        n_scan_points=args.n_scan_points,
-        M=args.M,
-        Q_s=args.Q_s,
-        n_max=args.n_max,
-        n_min=args.n_min,
-        damper_gain=args.damper_gain,
-        impedance_multiplier=args.impedance_multiplier
+    parser.add_argument(
+        "--config_file",
+        action="store",
+        metavar="CONFIG_FILE",
+        type=str,
+        default=None,
+        help="Path to a TOML configuration file. When provided, all other arguments are ignored.",
     )
+    args = parser.parse_args()
+
+    if args.config_file is not None:
+        run_from_config(args.config_file)
+    else:
+        run_bunch_current_scan(
+            impedance_filename=args.filename,
+            id_state=args.id_state,
+            sigma_z_filename=args.sigmas_filename,
+            sigma_z=args.sigma_z,
+            plane=args.plane,
+            Qp=args.Qp,
+            min_value=args.min_value,
+            max_value=args.max_value,
+            n_scan_points=args.n_scan_points,
+            M=args.M,
+            Q_s=args.Q_s,
+            n_max=args.n_max,
+            n_min=args.n_min,
+            damper_gain=args.damper_gain,
+            impedance_multiplier=args.impedance_multiplier
+        )

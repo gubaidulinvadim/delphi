@@ -1,0 +1,60 @@
+# Single bunch vertical current scan (TMCI scan).
+#
+# Usage:
+#   python -m jobsmith.cli submit-scan --config_file sb_vertical_current.toml
+#
+# The [scan] section supports:
+#   - Explicit array: [0, 0.02]
+#   - Linspace range: {start = 0.0, stop = 5.0, num = 51}
+
+title = "Single bunch vertical current scan"
+
+# =============================================================================
+# Environment Configuration
+# =============================================================================
+[environment]
+container = "delphi"
+mount_source = ["/ccc/work/cont003/soleil/gubaiduv/delphi/"]
+mount_destination = ["/home/dockeruser/delphi"]
+server = "ccrt"
+
+# =============================================================================
+# Job Configuration
+# =============================================================================
+[job]
+name = "sb_vert_current"
+time = 259200
+n_cpu = 4
+n_tasks = 1
+partition = "milan"
+err_folder = "/ccc/work/cont003/soleil/gubaiduv/err/"
+out_folder = "/ccc/work/cont003/soleil/gubaiduv/out/"
+is_gpu = false
+
+# =============================================================================
+# Simulation Script Parameters
+# =============================================================================
+[script]
+name = "/home/dockeruser/delphi/src/simulation/run_delphi.py"
+filename = "Zydip_IDclose.dat"
+id_state = "close"
+sigma_z = 9e-12
+plane = "vertical"
+scan_type = "sb_current"
+current = 1.2e-3
+Qp = 0.0
+min_value = 0.0
+max_value = 5.0
+n_scan_points = 51
+Q_s = 2.0e-3
+n_max = 1
+n_min = 0
+M = 1
+damper_gain = 0.0
+impedance_multiplier = 1.0
+
+# =============================================================================
+# Scan Parameters
+# =============================================================================
+[scan]
+damper_gain = [0.0, 0.02]
