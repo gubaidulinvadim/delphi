@@ -1,234 +1,219 @@
-import sys
-import os
 import logging
-from typing import Tuple, Optional
+import os
+from pathlib import Path
+import sys
+import tomllib
 
-sys.path.append(os.getenv('DELPHI_PATH', '/home/dockeruser/delphi/'))
-from DELPHI import *
-from SOLEILII_parameters.SOLEILII_TDR_parameters import *
-from scipy.constants import pi
+if os.getenv("DELPHI_PATH"):
+    sys.path.append(os.environ["DELPHI_PATH"])
+
+from DELPHI import (
+    compute_damper_matrix,
+    computes_coef,
+    eigenmodesDELPHI_converged,
+    longdistribution_decomp,
+)
+from facilities_mbtrack2 import v3633
+import numpy as np
 import pandas as pd
-import h5py as hp
-from machine_data.soleil import v2366, v2366_v2, v2366_v3, v3588, vXXXX
-from tqdm import tqdm
-from utils import get_parser_for_delphi
+from scipy.constants import e
 from scipy.interpolate import interp1d
+from tqdm import tqdm
 
-# Setup logging
+from impedance import cp1_model_name, load_cp1_impedance
+from utils import get_parser_for_delphi
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 
-def read_impedance(filename: str) -> Tuple[np.ndarray, np.ndarray]:
-    """Read impedance data from a file."""
-    try:
-        f = pd.read_csv(filename, sep="\t", header=None)
-        valid_data = f[0] > 0
-        freqs = f[0][valid_data]
-        Zre = f[1][valid_data]
-        Zim = f[2][valid_data]
-        Z = np.vstack((Zre, Zim)).T
-        return freqs, Z
-    except Exception as e:
-        logger.error(f"Failed to read impedance file: {filename}, Error: {e}")
-        return np.array([]), np.array([])
 
-def get_and_interpolate_sigmas(file_path: str, current: float, is_sigma_z: bool = False) -> Tuple[Optional[float], Optional[float]]:
-    """Interpolate sigma values from the input file based on the current."""
-    try:
-        df_input = np.loadtxt(file_path, delimiter='\t', usecols=(1, 2, 3), dtype=np.float64, skiprows=1)
-        (I, sigmas, sigmadp) = df_input.T
-        sigma = interp1d(I * 1e-3, sigmas, kind="linear")(current)
-        sigma_dp = interp1d(I * 1e-3, sigmadp, kind="linear")(current)
-        return sigma, sigma_dp
-    except FileNotFoundError:
-        logger.warning(f"No valid filename for {'bunch length' if is_sigma_z else 'impedance'}.")
-        return None, None
+def get_and_interpolate_sigmas(file_path: str, current: float):
+    """Read rms bunch length in seconds and energy spread at a current in A."""
+    data = np.loadtxt(
+        file_path, delimiter="\t", usecols=(1, 2, 3),
+        dtype=np.float64, skiprows=1,
+    )
+    currents, sigmas, sigmadp = data.T
+    sigma = interp1d(currents * 1e-3, sigmas)(current)
+    sigma_dp = interp1d(currents * 1e-3, sigmadp)(current)
+    return float(sigma), float(sigma_dp)
+
 
 def process_eigenmodes(
-    nx: int,
-    Ib: np.ndarray,
-    taub: float,
-    ring,
-    id_state: str,
-    plane: str,
-    Z: np.ndarray,
-    freqs: np.ndarray,
-    Qp: float,
-    damper_gain: float,
-    impedance_multiplier: int,
-    M: int,
-    Q_s: float,
-    g0,
-    a,
-    b,
-    coefdamper,
-    coefZ
+    nx, Ib, taub, ring, id_state, plane, Z, freqs, Qp, damper_gain,
+    impedance_multiplier, M, Q_s, g0, a, b, vary_neg=True,
 ) -> pd.DataFrame:
-    """Process eigenmodes and return results as a DataFrame."""
-    results = pd.DataFrame(columns=[
-        "BunchCurrent", "eigvals_re", "eigvals_im", "Qp", "BunchLength", "nx",
-        "id_state", "damper_gain", "damper_phase", "impedance_multiplier"
-    ])
-    eigvecs_list = []
-
-    for i, bunch_current in enumerate(tqdm(Ib)):
-        Nb = bunch_current / e / ring.f0
-        eigvals, eigvecs, *_ = eigenmodesDELPHI_converged(
-            nx=nx, M=M, omegaksi=Qp / ring.ac * ring.omega0, omega0=ring.omega0,
-            tunefrac=(ring.tune[1 if plane == "vertical" else 0] - np.floor(ring.tune[1 if plane == "vertical" else 0])),
-            a=a, b=b, taub=taub, g=g0, Z=Z, kmax=5, freqZ=freqs, coefdamper=coefdamper,
-            coefZ=coefZ, omegas=Q_s * ring.omega0, flageigenvect=False, optimized_convergence=True,
-            lmaxold=-1, nmaxold=-1, crit=5e-2, abseps=1e-3
+    """Process one coupled-bunch mode for the supplied bunch currents."""
+    plane_index = 1 if plane == "vertical" else 0
+    tune = ring.tune[plane_index]
+    tune_fraction = tune - np.floor(tune)
+    beta_delphi = ring.L / (2 * np.pi * tune)
+    beta_ratio = ring.optics.local_beta[plane_index] / beta_delphi
+    dnormfactor = 1
+    if damper_gain:
+        damper_matrix = compute_damper_matrix(
+            0, 0, 0, M, 0.0, ring.omega0, tune_fraction, a, b, taub, g0,
         )
-        for k in range(len(eigvals)):
-            result = pd.DataFrame({
-                "BunchCurrent": bunch_current, "eigvals_re": np.real(eigvals[k]) / ring.omega0,
-                "eigvals_im": np.imag(eigvals[k]) / ring.omega0, "Qp": Qp, "BunchLength": taub,
-                "nx": nx, "id_state": id_state, "damper_gain": damper_gain, "damper_phase": 0,
-                "impedance_multiplier": impedance_multiplier
-            }, index=[k])
-            results = pd.concat([results, result], ignore_index=True)
-        eigvecs_list.append(eigvecs)
+        dnormfactor = 2 * np.pi * damper_matrix[0, 0, 0, 0]
 
-    return results
+    records = []
+    for bunch_current in tqdm(Ib):
+        Nb = bunch_current / e / ring.f0
+        coefdamper, coefZ = computes_coef(
+            f0=ring.f0, dmax=damper_gain, b=b, g0=g0[0],
+            dnormfactor=dnormfactor, taub=taub, dphase=0, M=M, Nb=Nb,
+            gamma=ring.gamma, Q=tune, particle="electron",
+        )
+        coefZ *= beta_ratio
+        eigvals, *_ = eigenmodesDELPHI_converged(
+            nx=nx, M=M, omegaksi=Qp / ring.ac * ring.omega0,
+            omega0=ring.omega0, tunefrac=tune_fraction,
+            a=a, b=b, taub=taub, g=g0, Z=Z, kmax=5, freqZ=freqs,
+            coefdamper=coefdamper, coefZ=coefZ, omegas=Q_s * ring.omega0,
+            flageigenvect=False, optimized_convergence=True,
+            lmaxold=-1, nmaxold=-1, crit=5e-2, abseps=1e-3,
+        )
+        for value in eigvals:
+            records.append({
+                "BunchCurrent": bunch_current,
+                "eigvals_re": value.real / ring.omega0,
+                "eigvals_im": value.imag / ring.omega0,
+                "Qp": Qp, "BunchLength": taub, "nx": nx,
+                "id_state": id_state, "plane": plane,
+                "damper_gain": damper_gain, "damper_phase": 0,
+                "impedance_multiplier": impedance_multiplier,
+                "impedance_model": cp1_model_name(id_state, vary_neg),
+                "ring_model": "v3633",
+            })
+    return pd.DataFrame.from_records(records)
+
+
+def _prepare_scan(impedance_model, id_state, plane, vary_neg, M, n_min, n_max):
+    if impedance_model != "CP1":
+        raise ValueError("The supported impedance model is CP1")
+    if not 0 <= n_min <= n_max < M:
+        raise ValueError("Coupled-bunch modes must satisfy 0 <= n_min <= n_max < M")
+    cp1_model_name(id_state, vary_neg)
+    ring = v3633(IDs=id_state)
+    freqs, Z = load_cp1_impedance(ring, id_state, plane, vary_neg)
+    return ring, freqs, Z
+
+
+def _save_results(results, id_state, plane, vary_neg, scan_type, **parameters):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    details = ",".join(f"{key}={value}" for key, value in parameters.items())
+    filename = (
+        f"delphi({cp1_model_name(id_state, vary_neg)},plane={plane},"
+        f"scan={scan_type},{details}).csv"
+    )
+    results.to_csv(DATA_DIR / filename, sep="\t")
+
 
 def run_bunch_current_scan(
-    impedance_filename="Zydip", id_state="open", sigma_z_filename="sigmaz.npy",
+    impedance_model="CP1", id_state="open", sigma_z_filename=None,
     sigma_z=9e-12, plane="vertical", Qp=0.0, min_value=0.1, max_value=5.0,
     n_scan_points=50, M=1, Q_s=0.0021, n_max=0, n_min=0, damper_gain=0,
-    impedance_multiplier=2
+    impedance_multiplier=1.0, vary_neg=True,
 ) -> pd.DataFrame:
-    """Run a single bunch current scan and save results to CSV."""
-    freqs, Z = read_impedance(os.path.join("/home/dockeruser/delphi/input/", impedance_filename))
+    """Scan bunch current in mA using CP1 and save eigenmode results."""
+    ring, freqs, Z = _prepare_scan(
+        impedance_model, id_state, plane, vary_neg, M, n_min, n_max,
+    )
     Z *= impedance_multiplier
-    ring = v2366_v3(IDs=id_state)
-    tune = ring.tune[0] if plane == "horizontal" else ring.tune[1]
-    Ib = 1e-3 * np.linspace(min_value, max_value, n_scan_points)
-    if sigma_z_filename != None:
-        sigma, sigma_dp = get_and_interpolate_sigmas(sigma_z_filename, Ib[0], is_sigma_z=True)
-    else: 
-        sigma, sigma_dp = None, None
-    taub = 4 * (sigma if sigma else sigma_z)
+    currents = 1e-3 * np.linspace(min_value, max_value, n_scan_points)
+    if sigma_z_filename is not None:
+        sigma_z, _ = get_and_interpolate_sigmas(sigma_z_filename, currents[0])
+    taub = 4 * sigma_z
     g0, a, b = longdistribution_decomp(taub, typelong="Gaussian")
 
-    logger.info("Running bunch current scan...")
-    results = process_eigenmodes(
-        nx=n_min, Ib=Ib, taub=taub, ring=ring, id_state=id_state, plane=plane, Z=Z, freqs=freqs,
-        Qp=Qp, damper_gain=damper_gain, impedance_multiplier=impedance_multiplier,
-        M=M, Q_s=Q_s, g0=g0, a=a, b=b, coefdamper=0, coefZ=0
-    )
-
-    results.to_csv(
-        f"/home/dockeruser/delphi/data/delphi(sigma_z={taub/4:.1e},ID={id_state},plane={plane},Qp={Qp},M={M},Q_s={Q_s:.1e},n_max={n_max},damper_gain={damper_gain:.1e},ximpedance={impedance_multiplier:.1f}).csv",
-        sep="\t"
+    logger.info("Running CP1 bunch current scan")
+    results = pd.concat([
+        process_eigenmodes(
+            nx=nx, Ib=currents, taub=taub, ring=ring, id_state=id_state,
+            plane=plane, Z=Z, freqs=freqs, Qp=Qp, damper_gain=damper_gain,
+            impedance_multiplier=impedance_multiplier, M=M, Q_s=Q_s,
+            g0=g0, a=a, b=b, vary_neg=vary_neg,
+        )
+        for nx in range(n_min, n_max + 1)
+    ], ignore_index=True)
+    _save_results(
+        results, id_state, plane, vary_neg, "current", sigma_z=sigma_z,
+        Qp=Qp, M=M, Q_s=Q_s, n_min=n_min, n_max=n_max,
+        damper_gain=damper_gain, ximpedance=impedance_multiplier,
     )
     return results
+
 
 def run_chroma_scan(
-    impedance_filename="Zydip", sigma_z_filename="sigmaz.npy", id_state="open",
+    impedance_model="CP1", sigma_z_filename=None, id_state="open",
     sigma_z=9e-12, plane="vertical", Ib=1.2e-3, min_value=0.1, max_value=5.0,
     n_scan_points=50, M=1, Q_s=0.0021, n_max=0, n_min=0, damper_gain=0,
-    impedance_multiplier=2
+    impedance_multiplier=1.0, vary_neg=True,
 ) -> pd.DataFrame:
-    """Run a chromaticity scan and save results to CSV."""
-    freqs, Z = read_impedance(os.path.join("/home/dockeruser/delphi/input/", impedance_filename))
+    """Scan chromaticity at a fixed bunch current in A using CP1."""
+    ring, freqs, Z = _prepare_scan(
+        impedance_model, id_state, plane, vary_neg, M, n_min, n_max,
+    )
     Z *= impedance_multiplier
-    ring = v3588(IDs=id_state)
-    tune = ring.tune[0] if plane == "horizontal" else ring.tune[1]
-    Qp_range = np.linspace(min_value, max_value, n_scan_points)
-    sigma, sigma_dp = get_and_interpolate_sigmas(sigma_z_filename, Ib, is_sigma_z=True)
-    taub = 4 * (sigma if sigma else sigma_z)
+    if sigma_z_filename is not None:
+        sigma_z, _ = get_and_interpolate_sigmas(sigma_z_filename, Ib)
+    taub = 4 * sigma_z
     g0, a, b = longdistribution_decomp(taub, typelong="Gaussian")
 
-    logger.info("Running chromaticity scan...")
-    results = pd.DataFrame(columns=[
-        "Qp", "BunchCurrent", "eigvals_re", "eigvals_im", "BunchLength", "nx",
-        "id_state", "damper_gain", "damper_phase", "impedance_multiplier"
-    ])
-
-    for Qp in tqdm(Qp_range):
-        result = process_eigenmodes(
-            nx=n_max, Ib=[Ib], taub=taub, ring=ring, plane=plane, Z=Z, freqs=freqs,
-            Qp=Qp, damper_gain=damper_gain, impedance_multiplier=impedance_multiplier,
-            M=M, Q_s=Q_s, g0=g0, a=a, b=b, coefdamper=0, coefZ=0
+    logger.info("Running CP1 chromaticity scan")
+    results = pd.concat([
+        process_eigenmodes(
+            nx=nx, Ib=[Ib], taub=taub, ring=ring, id_state=id_state,
+            plane=plane, Z=Z, freqs=freqs, Qp=Qp, damper_gain=damper_gain,
+            impedance_multiplier=impedance_multiplier, M=M, Q_s=Q_s,
+            g0=g0, a=a, b=b, vary_neg=vary_neg,
         )
-        results = pd.concat([results, result], ignore_index=True)
-
-    results.to_csv(
-        f"/home/dockeruser/delphi/data/delphi(sigma_z={taub/4:.1e},ID={id_state},plane={plane},Ib={Ib:.1e},M={M},Q_s={Q_s:.1e},n_max={n_max},damper_gain={damper_gain:.1e},ximpedance={impedance_multiplier:.1f}).csv",
-        sep="\t"
+        for Qp in np.linspace(min_value, max_value, n_scan_points)
+        for nx in range(n_min, n_max + 1)
+    ], ignore_index=True)
+    _save_results(
+        results, id_state, plane, vary_neg, "chromaticity", sigma_z=sigma_z,
+        Ib=Ib, M=M, Q_s=Q_s, n_min=n_min, n_max=n_max,
+        damper_gain=damper_gain, ximpedance=impedance_multiplier,
     )
     return results
 
-def run_from_config(config_file: str) -> None:
-    """Run a simulation from a TOML configuration file.
 
-    Reads the [script] section of the config file and dispatches to the
-    appropriate scan function based on scan_type.
+def run_from_parameters(parameters: dict) -> pd.DataFrame:
+    """Dispatch CLI or TOML parameters through the same scan interface."""
+    scan_type = parameters.get("scan_type", "sb_current")
+    if scan_type not in (
+        "sb_current", "mb_current", "sb_chromaticity", "mb_chromaticity",
+    ):
+        raise ValueError(f"Unknown scan_type: {scan_type}")
+    defaults = {
+        "impedance_model": "CP1", "id_state": "open", "vary_neg": True,
+        "sigma_z": 9e-12, "plane": "vertical", "min_value": 0.1,
+        "max_value": 5.0, "n_scan_points": 50, "M": 1, "Q_s": 2.1e-3,
+        "n_max": 0, "n_min": 0, "damper_gain": 0,
+        "impedance_multiplier": 1.0,
+    }
+    common = {key: parameters.get(key, value) for key, value in defaults.items()}
+    common["sigma_z_filename"] = parameters.get("sigmas_filename") or None
+    if scan_type.endswith("_chromaticity"):
+        return run_chroma_scan(Ib=parameters.get("current", 1.2e-3), **common)
+    return run_bunch_current_scan(Qp=parameters.get("Qp", 0.0), **common)
 
-    Args:
-        config_file: Path to the .toml configuration file.
-    """
-    import tomllib
-    with open(config_file, 'rb') as f:
+
+def run_from_config(config_file: str) -> pd.DataFrame:
+    with open(config_file, "rb") as f:
         config = tomllib.load(f)
-    s = config.get('script', {})
-
-    scan_type = s.get('scan_type', 'sb_current')
-    sigmas_filename = s.get('sigmas_filename') or None
-
-    common = dict(
-        impedance_filename=s.get('filename', 'Zydip'),
-        id_state=s.get('id_state', 'open'),
-        sigma_z_filename=sigmas_filename,
-        sigma_z=s.get('sigma_z', 9e-12),
-        plane=s.get('plane', 'vertical'),
-        min_value=s.get('min_value', 0.1),
-        max_value=s.get('max_value', 5.0),
-        n_scan_points=s.get('n_scan_points', 50),
-        M=s.get('M', 1),
-        Q_s=s.get('Q_s', 2.1e-3),
-        n_max=s.get('n_max', 0),
-        n_min=s.get('n_min', 0),
-        damper_gain=s.get('damper_gain', 0),
-        impedance_multiplier=s.get('impedance_multiplier', 1.0),
-    )
-
-    if scan_type in ('sb_chromaticity', 'mb_chromaticity'):
-        run_chroma_scan(Ib=s.get('current', 1.2e-3), **common)
-    else:
-        run_bunch_current_scan(Qp=s.get('Qp', 0.0), **common)
+    return run_from_parameters(config["script"])
 
 
-if __name__ == "__main__":
-    parser = get_parser_for_delphi()
-    parser.add_argument(
-        "--config_file",
-        action="store",
-        metavar="CONFIG_FILE",
-        type=str,
-        default=None,
-        help="Path to a TOML configuration file. When provided, all other arguments are ignored.",
-    )
-    args = parser.parse_args()
-
+def main():
+    args = get_parser_for_delphi().parse_args()
     if args.config_file is not None:
         run_from_config(args.config_file)
     else:
-        run_bunch_current_scan(
-            impedance_filename=args.filename,
-            id_state=args.id_state,
-            sigma_z_filename=args.sigmas_filename,
-            sigma_z=args.sigma_z,
-            plane=args.plane,
-            Qp=args.Qp,
-            min_value=args.min_value,
-            max_value=args.max_value,
-            n_scan_points=args.n_scan_points,
-            M=args.M,
-            Q_s=args.Q_s,
-            n_max=args.n_max,
-            n_min=args.n_min,
-            damper_gain=args.damper_gain,
-            impedance_multiplier=args.impedance_multiplier
-        )
+        run_from_parameters(vars(args))
+
+
+if __name__ == "__main__":
+    main()

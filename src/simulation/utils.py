@@ -8,18 +8,29 @@ def get_parser_for_delphi():
         + "https://doi.org/https://doi.org/10.23732/CYRCP-2020-009.45\n"
     )
     parser.add_argument(
-        "--filename",
-        action="store",
-        metavar="IMPEDANCE_FILE",
+        "--impedance_model",
+        choices=["CP1"],
+        default="CP1",
+        help="facilities_mbtrack2 impedance model. Defaults to CP1.",
+    )
+    parser.add_argument(
+        "--vary_neg",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use CP1 with variable NEG thickness. Enabled by default.",
+    )
+    parser.add_argument(
+        "--config_file",
         type=str,
-        default="Zydip",
-        help='Impedance filename. Three columns (frequencies, real part and imag part) file with tabs as separators. Defaults to "Zydip.dat".',
+        default=None,
+        help="TOML configuration file. When provided, other arguments are ignored.",
     )
     parser.add_argument(
         "--id_state",
         action="store",
         metavar="ID_STATE",
         type=str,
+        choices=["open", "close"],
         default="open",
         help="State of the IDs. Default to open.",
     )
@@ -36,6 +47,7 @@ def get_parser_for_delphi():
         action="store",
         metavar="PLANE",
         type=str,
+        choices=["horizontal", "vertical"],
         default="vertical",
         help='Plane to calculate tune shifts. Defaults to "vertical".',
     )
@@ -44,6 +56,7 @@ def get_parser_for_delphi():
         action="store",
         metavar="SCAN_TYPE",
         type=str,
+        choices=["sb_current", "mb_current", "sb_chromaticity", "mb_chromaticity"],
         default="sb_current",
         help='Parameter scan type. Available scans are ["sb_chromaticity", "sb_current", "mb_chromaticity", "mb_current"]. Defaults to "sb_current".',
     )
@@ -101,7 +114,7 @@ def get_parser_for_delphi():
         metavar="SIGMAS_FILENAME",
         type=str,
         default=None,
-        help='A numpy file with sigmas for different bunch current. The array size should match the scan size. If "None" then sigma_z is used for all currents.Default to None. ',
+        help="Optional tab-separated bunch-length table (current in mA, rms length in seconds, energy spread in columns 2-4). Otherwise sigma_z is used.",
     )
     parser.add_argument(
         "--n_max",
@@ -130,7 +143,7 @@ def get_parser_for_delphi():
         action="store",
         type=float,
         default=0,
-        help="Damping time in turns. Defaults to 0",
+        help="Damper gain in inverse turns. Defaults to 0.",
     )
 
     parser.add_argument(

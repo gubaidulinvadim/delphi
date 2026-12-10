@@ -32,7 +32,8 @@ is_gpu = false
 # =============================================================================
 [script]
 name = "/home/dockeruser/delphi/src/simulation/run_delphi.py"
-filename = "Zydip_IDclose.dat"
+impedance_model = "CP1"
+vary_neg = true
 id_state = "close"
 sigma_z = 9e-12
 plane = "vertical"
